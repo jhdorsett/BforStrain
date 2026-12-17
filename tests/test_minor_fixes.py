@@ -152,17 +152,18 @@ def test_xy_borders_use_mesh_projection():
     np.testing.assert_allclose(got, want, atol=1e-6)
 
 
-# --- 13: per-triangle averaging uses inverse-variance weights
+# --- 13: per-triangle averaging keeps the original (MATLAB) scheme on purpose:
+#         weights 1/sigma, combined sigma = sqrt(sum sigma^2)
 
-def test_assign_centroids_inverse_variance_mean():
+def test_assign_centroids_keeps_original_weighting():
     mesh = make_tiny_mesh()
     c = mesh.nodes[mesh.tri[0]].mean(axis=0)
     mesh.xy_gps = np.array([c, c])
     mesh.vel = bFS.Velocity(np.array([0., 10.]), np.array([0., 10.]), np.array([1., 2.]), np.array([1., 2.]))
     mesh.assign_centroids()
-    assert mesh.vel_centroids.Ve[0] == pytest.approx(2.0)          # (0*1 + 10*1/4) / (1 + 1/4)
-    assert mesh.vel_centroids.Sige[0] == pytest.approx(1 / np.sqrt(1.25))
-    assert mesh.vel_centroids.Sign[0] == pytest.approx(1 / np.sqrt(1.25))
+    assert mesh.vel_centroids.Ve[0] == pytest.approx(10 / 3)       # (0*1 + 10*1/2) / (1 + 1/2)
+    assert mesh.vel_centroids.Sige[0] == pytest.approx(np.sqrt(5))
+    assert mesh.vel_centroids.Sign[0] == pytest.approx(np.sqrt(5))
 
 
 # --- 14: a gap inside one fault's trace breaks the creep taper

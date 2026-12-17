@@ -135,15 +135,14 @@ class Mesh:
             ind = (data_tri == k )  
             num_data_tri[k] = sum(ind)
             if np.sum(ind) > 0:
-                # inverse-variance weighted mean and its standard deviation
-                W_sige = 1.0 / self.vel.Sige[ind]**2
-                W_sign = 1.0 / self.vel.Sign[ind]**2
-
+                W_sige = 1.0 / self.vel.Sige[ind]
+                W_sign = 1.0 / self.vel.Sign[ind]
+                
                 Ve_centroids[k] = np.sum(W_sige * self.vel.Ve[ind]) / np.sum(W_sige)
                 Vn_centroids[k] = np.sum(W_sign * self.vel.Vn[ind]) / np.sum(W_sign)
 
-                Sige_centroids[k] = 1.0 / np.sqrt(np.sum(W_sige))
-                Sign_centroids[k] = 1.0 / np.sqrt(np.sum(W_sign))
+                Sige_centroids[k] = np.sqrt(np.sum(self.vel.Sige[ind]**2))
+                Sign_centroids[k] = np.sqrt(np.sum(self.vel.Sign[ind]**2))
 
         self.num_data_tri = num_data_tri
         self.vel_centroids = Velocity(Ve_centroids,Vn_centroids,Sige_centroids,Sign_centroids)
