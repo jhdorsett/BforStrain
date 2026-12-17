@@ -1,4 +1,6 @@
+import os
 import numpy as np
+import shapely
 from mesh2d import smooth2, tricon2
 from scipy.spatial import Voronoi, Delaunay
 import params
@@ -41,10 +43,12 @@ def make_enu_crs(olon, olat, unit = None):
     """
     return wkt_crs
 
-def llh2local(lons,lats,origin=params.origin):
+def llh2local(lons,lats,origin=None):
     """
     Converts from longitude and latitude to local coordinates (x, y) in kilometers.
     """
+    if origin is None:
+        origin = params.origin
     
     # WGS84 Ellipsoid Constants
     a = 6378137.0  # Semi-major axis in meters
@@ -83,10 +87,12 @@ def llh2local(lons,lats,origin=params.origin):
     
     return np.array((x_km, y_km)).T
 
-def local2llh(xs, ys, origin=params.origin):
+def local2llh(xs, ys, origin=None):
     """
     Converts from local coordinates to longitude and latitude.
     """
+    if origin is None:
+        origin = params.origin
     # Convert origin to radians
     origin = np.radians(origin)
     
@@ -132,23 +138,30 @@ def local2llh(xs, ys, origin=params.origin):
     
     return np.array((lon, lat)).T
 
-### Read in borders...
+### Country borders (read on first use)
 # naturalearthdata.com data downloaded from https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_admin_0_countries.geojson
-borders = gpd.read_file('data/ne_10m_admin_0_countries.geojson')
-###############
-# Coordinate transforms defined using pyproj, called via wrapper functions
-local_crs = make_enu_crs(olon=params.origin[0],olat=params.origin[1],unit='km')
-borders_xy = borders.to_crs(local_crs)
+BORDERS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'ne_10m_admin_0_countries.geojson')
+_borders = {}
+
+def get_borders(lonlat=True):
+    """Country borders in lon/lat, or in local x/y (km) using the same projection as the mesh."""
+    if 'lonlat' not in _borders:
+        _borders['lonlat'] = gpd.read_file(BORDERS_FILE)
+    if lonlat:
+        return _borders['lonlat']
+    if _borders.get('origin') != tuple(params.origin):
+        xy = shapely.transform(_borders['lonlat'].geometry.values,
+                               lambda c: llh2local(c[:, 0], c[:, 1]))
+        _borders['xy'] = gpd.GeoDataFrame(geometry=xy)
+        _borders['origin'] = tuple(params.origin)
+    return _borders['xy']
 
 def plot_borders(ax,lonlat=False,width=0.5):
      
     xlim = ax.get_xlim()
     ylim = ax.get_ylim()
 
-    if lonlat:
-        borders.boundary.plot(ax=ax, linewidth=width, color='black')
-    else:
-        borders_xy.boundary.plot(ax=ax, linewidth=width, color='black')
+    get_borders(lonlat).boundary.plot(ax=ax, linewidth=width, color='black')
         
     ax.set_xlim(xlim)
     ax.set_ylim(ylim)
@@ -253,7 +266,7 @@ class build_G_creep:
     
         
         npatches = mesh.pm.shape[0]
-        # fault ids in order of appearance, since piecewise_Gcreep walks the patches sequentially
+        # trace ids in order of appearance, since piecewise_Gcreep walks the patches sequentially
         ids = np.floor(mesh.Patch_id).ravel()
         _, first = np.unique(ids, return_index=True)
         faultnums = ids[np.sort(first)]
@@ -285,12 +298,13 @@ class build_G_creep:
             # G2 are additional GFs used below e.g. piecewise_G that apply a taper to slip on each patch
             
             for j in range(nhe):
-                taper = j / nhe
+                # linear taper sampled at the midpoint of sub-patch j
+                taper = (j + 0.5) / nhe
                 # create disloc3d fault plane with 1 unit of right lateral along strike slip
                 m1 = np.hstack([pf[j, :], -1, 0, 0])                
                 
                 # dont store stress value since we don't use it                
-                U1, D, _ = disloc3d.dc3d_wrapper(pf[j,:],[-1,0,0],xobs.T)
+                U1, D, _ = disloc3d.dc3d_wrapper(pf[j,:],[-1,0,0],xobs.T,nu=params.nu)
                 # update G1 matrices
                 G1east_creep[:, k] += U1[:, 0]
                 G1north_creep[:, k] += U1[:, 1]
@@ -322,33 +336,66 @@ class build_G_creep:
         self.GExy=piecewise_Gcreep(faultnums,G1Exy_creep,G2Exy_creep)
         self.GEyy=piecewise_Gcreep(faultnums,G1Eyy_creep,G2Eyy_creep)
      
+# consecutive segments of one fault farther apart than this (km) are separate traces
+GAP_TOL = 1.0
+
+def crop_segments(SegEnds, bounds):
+    """
+    Clips segments [x1, y1, x2, y2] to the bounding box (Liang-Barsky).
+    Returns the clipped segments that cross the box and a mask of the kept input rows.
+    """
+    x1, y1, x2, y2 = SegEnds.T
+    dx, dy = x2 - x1, y2 - y1
+    t0 = np.zeros(len(SegEnds))
+    t1 = np.ones(len(SegEnds))
+    keep = np.ones(len(SegEnds), dtype=bool)
+    for p, q in ((-dx, x1 - bounds.minx), (dx, bounds.maxx - x1),
+                 (-dy, y1 - bounds.miny), (dy, bounds.maxy - y1)):
+        parallel = (p == 0)
+        keep &= ~(parallel & (q < 0))
+        with np.errstate(divide='ignore', invalid='ignore'):
+            r = q / p
+        t0 = np.where(~parallel & (p < 0), np.maximum(t0, r), t0)
+        t1 = np.where(~parallel & (p > 0), np.minimum(t1, r), t1)
+    keep &= t0 < t1
+    clipped = np.column_stack((x1 + t0 * dx, y1 + t0 * dy, x1 + t1 * dx, y1 + t1 * dy))
+    return clipped[keep], keep
+
+def discretize_patches(SegEnds, creeping_faults):
+    """
+    Splits each segment into patches no longer than params.patchL.
+    Returns PatchEnds, PatchCreepRates and Patch_id. Patch_id labels each continuous
+    trace: segments of the same fault (column 0) share an id unless a gap larger than
+    GAP_TOL separates them, so the piecewise creep taper never bridges a gap.
+    """
+    PatchEnds = [np.empty((0, 4))]
+    PatchCreepRates = [np.empty((0, 1))]
+    Patch_id = [np.empty((0, 1))]
+
+    trace = -1
+    for k in range(SegEnds.shape[0]):
+        if (k == 0 or creeping_faults[k, 0] != creeping_faults[k - 1, 0]
+                or np.hypot(*(SegEnds[k, :2] - SegEnds[k - 1, 2:])) > GAP_TOL):
+            trace += 1
+        patchlength = np.sqrt((SegEnds[k, 2] - SegEnds[k, 0]) ** 2 + (SegEnds[k, 3] - SegEnds[k, 1]) ** 2)
+        numpatch = max(1, int(np.ceil(patchlength / params.patchL)))
+        xs = np.linspace(SegEnds[k, 0], SegEnds[k, 2], numpatch + 1)
+        ys = np.linspace(SegEnds[k, 1], SegEnds[k, 3], numpatch + 1)
+        PatchEnds.append(np.column_stack((xs[:-1], ys[:-1], xs[1:], ys[1:])))
+        # column 5 is the creep rate
+        PatchCreepRates.append(np.full((numpatch, 1), creeping_faults[k, 5]))
+        Patch_id.append(np.full((numpatch, 1), trace))
+
+    return np.vstack(PatchEnds), np.vstack(PatchCreepRates), np.vstack(Patch_id)
+
+def voronoi_refine_nodes(xy, bounds):
+    """Distinct Voronoi vertices of the points xy that fall inside the bounding box."""
+    vor = Voronoi(xy)
+    return bounds.crop(np.unique(vor.vertices, axis=0))
+
 def build_mesh(mesh):
     
     def make_patches_creep(mesh):
-
-        def discretize_patches(mesh):
-            SegEnds = mesh.SegEnds
-            creeping_faults = mesh.creeping_faults
-
-            # Initialize variables
-            PatchEnds = np.empty((0, 4), dtype=float)
-            PatchCreepRates = np.empty((0,1), dtype=float)
-            Patch_id = np.empty((0,1), dtype=int)
-
-            # discretize 
-            for k in range(SegEnds.shape[0]):
-                patchlength = np.sqrt((SegEnds[k, 2] - SegEnds[k, 0]) ** 2 + (SegEnds[k, 3] - SegEnds[k, 1]) ** 2)
-                numpatch = int(np.ceil(patchlength / params.patchL))
-                xs = np.linspace(SegEnds[k, 0], SegEnds[k, 2], numpatch + 1)
-                ys = np.linspace(SegEnds[k, 1], SegEnds[k, 3], numpatch + 1)
-                PatchEnds = np.vstack((PatchEnds, np.column_stack((xs[:-1], ys[:-1], xs[1:], ys[1:]))))
-                PatchCreepRates = np.vstack((PatchCreepRates, np.full((numpatch, 1), creeping_faults[k, 5])))
-                # column 0 is the fault id (column 5 is the creep rate)
-                Patch_id = np.vstack((Patch_id, np.full((numpatch,1), creeping_faults[k, 0])))
-
-            mesh.PatchCreepRates = PatchCreepRates
-            mesh.PatchEnds = PatchEnds
-            mesh.Patch_id = Patch_id
 
         creeping_faults = mesh.creeping_faults
 
@@ -356,18 +403,12 @@ def build_mesh(mesh):
         x1 = llh2local(creeping_faults[:,1],creeping_faults[:,2]) 
         x2 = llh2local(creeping_faults[:,3],creeping_faults[:,4])
 
-        # crop to bounding box, since each segment contains 2 points 
-        _, keeppatch1 = mesh.bounds.crop(x1,True)
-        _, keeppatch2 = mesh.bounds.crop(x2,True)
-        keeppatch = keeppatch1 | keeppatch2
-        
-        SegEnds = np.column_stack((x1,x2))
-        mesh.SegEnds = SegEnds[keeppatch]
+        # clip segments to the bounding box
+        mesh.SegEnds, keeppatch = crop_segments(np.column_stack((x1,x2)), mesh.bounds)
         mesh.creeping_faults = creeping_faults[keeppatch]
         
         # discretizes each creeping fault segment down to the length specified in inputs file
-        # creates PatchEnds, PatchCreepRates, and Patch_id
-        discretize_patches(mesh)
+        mesh.PatchEnds, mesh.PatchCreepRates, mesh.Patch_id = discretize_patches(mesh.SegEnds, mesh.creeping_faults)
 
         segends1 = mesh.PatchEnds[:, :2]
         segends2 = mesh.PatchEnds[:, 2:]
@@ -395,19 +436,8 @@ def build_mesh(mesh):
         mesh.edge_creep = new_edge
         
     def refine(mesh):
-        # Compute the Voronoi diagram
-        vor = Voronoi(mesh.xy_gps)
-        # Extract the vertices of the Voronoi diagram
-        vx = vor.vertices[:, 0]
-        vy = vor.vertices[:, 1]
-        _, unique_indices = np.unique(vx, return_index=True) 
-        vx = vx[unique_indices]
-        vy = vy[unique_indices]
-    
-        nodes_refine = np.column_stack((vx, vy))
-
-        # crop it using our box
-        nodes_refine = mesh.bounds.crop(nodes_refine)
+        # Voronoi vertices of the stations, cropped to our box
+        nodes_refine = voronoi_refine_nodes(mesh.xy_gps, mesh.bounds)
 
         if params.refine_mesh == 4:
             mesh.nodes = np.vstack((mesh.nodes, nodes_refine))

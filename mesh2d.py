@@ -209,11 +209,11 @@ def relax_verts(vert,conn, edge,IMAT,JMAT,EMAT,iter,free):
         ipos=vert[edge[:,0],:] -.67*scalscal*evec
         jpos=vert[edge[:,1],:] +.67*scalscal*evec
 
-        scal=np.maximum(np.abs(scal)**1,2**-52**.75)
+        scal=np.maximum(np.abs(scal)**1,np.finfo(float).eps**.75)
         scalscal=np.vstack((scal,scal)).T
 
         vnew=IMAT@(scalscal*ipos)+JMAT@(scalscal*jpos)
-        vsum=np.maximum((EMAT@scal),2**-52**.75)
+        vsum=np.maximum((EMAT@scal),np.finfo(float).eps**.75)
 
         vsumvsum=np.vstack((vsum,vsum)).T
 

@@ -72,8 +72,8 @@ def load(filename):
     if filename[-4:] != (".pkl"):
         print("Mesh must be a .pkl file. Use Mesh.save_mesh, not Mesh.save_mesh_vtk.")
 
-    pkl_file = open(filename,'rb')
-    return(pickle.load(pkl_file))
+    with open(filename,'rb') as pkl_file:
+        return(pickle.load(pkl_file))
 
 class Mesh:
     def __init__(self,file):
@@ -135,14 +135,15 @@ class Mesh:
             ind = (data_tri == k )  
             num_data_tri[k] = sum(ind)
             if np.sum(ind) > 0:
-                W_sige = 1.0 / self.vel.Sige[ind]
-                W_sign = 1.0 / self.vel.Sign[ind]
-                
+                # inverse-variance weighted mean and its standard deviation
+                W_sige = 1.0 / self.vel.Sige[ind]**2
+                W_sign = 1.0 / self.vel.Sign[ind]**2
+
                 Ve_centroids[k] = np.sum(W_sige * self.vel.Ve[ind]) / np.sum(W_sige)
                 Vn_centroids[k] = np.sum(W_sign * self.vel.Vn[ind]) / np.sum(W_sign)
 
-                Sige_centroids[k] = np.sqrt(np.sum(self.vel.Sige[ind]**2))
-                Sign_centroids[k] = np.sqrt(np.sum(self.vel.Sign[ind]**2))
+                Sige_centroids[k] = 1.0 / np.sqrt(np.sum(W_sige))
+                Sign_centroids[k] = 1.0 / np.sqrt(np.sum(W_sign))
 
         self.num_data_tri = num_data_tri
         self.vel_centroids = Velocity(Ve_centroids,Vn_centroids,Sige_centroids,Sign_centroids)
@@ -498,7 +499,7 @@ def Inversion(mesh):
 
         if mesh.creeping:
             GL=np.vstack((GL, params.Wcreep * Lcreep))
-            d0=np.concatenate((d0,np.squeeze(params.Wcreep * mesh.PatchCreepRates)))
+            d0=np.concatenate((d0,np.ravel(params.Wcreep * mesh.PatchCreepRates)))
 
 
         print("Performing inversion")
