@@ -253,7 +253,10 @@ class build_G_creep:
     
         
         npatches = mesh.pm.shape[0]
-        faultnums = np.unique(np.floor(mesh.Patch_id))
+        # fault ids in order of appearance, since piecewise_Gcreep walks the patches sequentially
+        ids = np.floor(mesh.Patch_id).ravel()
+        _, first = np.unique(ids, return_index=True)
+        faultnums = ids[np.sort(first)]
         nobs = len(mesh.ind)
         
         xobs = np.vstack((mesh.tri_centroids[:, :2].T, np.zeros((1, mesh.tri_centroids.shape[0]))))
@@ -340,7 +343,8 @@ def build_mesh(mesh):
                 ys = np.linspace(SegEnds[k, 1], SegEnds[k, 3], numpatch + 1)
                 PatchEnds = np.vstack((PatchEnds, np.column_stack((xs[:-1], ys[:-1], xs[1:], ys[1:]))))
                 PatchCreepRates = np.vstack((PatchCreepRates, np.full((numpatch, 1), creeping_faults[k, 5])))
-                Patch_id = np.vstack((Patch_id, np.full((numpatch,1), creeping_faults[k, 5])))
+                # column 0 is the fault id (column 5 is the creep rate)
+                Patch_id = np.vstack((Patch_id, np.full((numpatch,1), creeping_faults[k, 0])))
 
             mesh.PatchCreepRates = PatchCreepRates
             mesh.PatchEnds = PatchEnds
