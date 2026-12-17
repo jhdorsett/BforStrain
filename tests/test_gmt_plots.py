@@ -77,3 +77,78 @@ def test_region_covers_mesh():
     w, e, s, n = gp.region_of(mesh)
     ll = tools.local2llh(mesh.nodes[:, 0], mesh.nodes[:, 1])
     assert w < ll[:, 0].min() and e > ll[:, 0].max() and s < ll[:, 1].min() and n > ll[:, 1].max()
+
+
+def axial_diff(a, b):
+    """Smallest difference between two axes (degrees), in [-90, 90)."""
+    return (np.asarray(a) - np.asarray(b) + 90.0) % 180.0 - 90.0
+
+
+def test_principal_axes_north_shortening():
+    e1, e2, az = gp.principal_axes(0.0, 0.0, -1.0)
+    assert e1 == pytest.approx(0.0) and e2 == pytest.approx(-1.0) and az == pytest.approx(0.0)
+
+
+def test_principal_axes_east_shortening():
+    e1, e2, az = gp.principal_axes(-1.0, 0.0, 0.0)
+    assert e2 == pytest.approx(-1.0) and az == pytest.approx(90.0)
+
+
+def test_principal_axes_pure_shear():
+    # Exy only: extension along azimuth 45, shortening along azimuth 135
+    e1, e2, az = gp.principal_axes(0.0, 1.0, 0.0)
+    assert e1 == pytest.approx(1.0) and e2 == pytest.approx(-1.0) and az == pytest.approx(135.0)
+
+
+def test_principal_axes_match_eigendecomposition():
+    rng = np.random.default_rng(0)
+    E = rng.normal(size=(50, 3))
+    e1, e2, az = gp.principal_axes(E[:, 0], E[:, 1], E[:, 2])
+    for (exx, exy, eyy), a, b, t in zip(E, e1, e2, az):
+        w, v = np.linalg.eigh([[exx, exy], [exy, eyy]])
+        assert b == pytest.approx(w[0]) and a == pytest.approx(w[1])
+        east, north = v[:, 0]                       # axis of the smaller (shortening) rate
+        assert abs(axial_diff(np.degrees(np.arctan2(east, north)), t)) < 1e-6
+        assert 0.0 <= t < 180.0
+
+
+def test_axis_spread_tight_cluster():
+    rng = np.random.default_rng(1)
+    mean, half = gp.axis_spread(40.0 + rng.normal(0.0, 2.0, 2000))
+    assert mean == pytest.approx(40.0, abs=0.3) and 2.5 < half < 5.5
+
+
+def test_axis_spread_wraps_at_0_and_180():
+    mean, half = gp.axis_spread(np.array([178.0, 179.0, 1.0, 2.0, 0.5, 179.5]))
+    assert abs(axial_diff(mean, 0.0)) < 0.5 and half < 3.0
+
+
+def test_axis_spread_isotropic_is_wide_and_capped():
+    rng = np.random.default_rng(2)
+    _, half = gp.axis_spread(rng.uniform(0.0, 180.0, 5000))
+    assert 80.0 < half <= 90.0
+
+
+def test_axis_spread_per_site_along_last_axis():
+    mean, half = gp.axis_spread(np.array([[10.0, 12.0, 8.0], [100.0, 101.0, 99.0]]))
+    np.testing.assert_allclose(mean, [10.0, 100.0], atol=0.1)
+    assert half.shape == (2,)
+
+
+def test_thin_sites_one_per_occupied_cell_nearest_centre():
+    mesh = make_tiny_mesh()
+    spacing = 0.2
+    idx = gp.thin_sites(mesh, spacing)
+    c = tools.local2llh(mesh.tri_centroids[:, 0], mesh.tri_centroids[:, 1])
+    cells = np.floor(c / spacing).astype(int)
+    assert len(idx) == len(np.unique(cells, axis=0))
+    assert len(np.unique(cells[idx], axis=0)) == len(idx)
+    for i in idx:
+        same = np.all(cells == cells[i], axis=1)
+        centre = (cells[i] + 0.5) * spacing
+        assert np.hypot(*(c[i] - centre)) == pytest.approx(np.hypot(*(c[same] - centre).T).min())
+
+
+def test_thin_sites_coarse_spacing_gives_single_site():
+    # the tiny mesh spans ~0.6 deg around (-120, 34); one 7-degree cell holds it all
+    assert len(gp.thin_sites(make_tiny_mesh(), 7.0)) == 1
