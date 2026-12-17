@@ -216,3 +216,37 @@ def test_panels_compose_and_save(figdir):
 
 def test_nice_numbers():
     assert [gp._nice(x) for x in (0.37, 7.0, 180.0, 260.0, 4900.0)] == [0.25, 5.0, 100.0, 250.0, 2500.0]
+
+
+def test_velocity_scale_maps_p95_speed_to_length():
+    mesh = make_tiny_mesh()
+    v = mesh.vel_centroids.mag()[mesh.ind]
+    assert gp.velocity_scale(mesh, 2.0) * np.nanpercentile(v, 95) == pytest.approx(2.0)
+
+
+def test_vectors_direction_and_length():
+    rows = gp._vectors(np.array([[0.0, 0.0], [1.0, 1.0]]), np.array([3.0, 0.0]), np.array([0.0, -2.0]), 0.5)
+    np.testing.assert_allclose(rows, [[0, 0, 0, 1.5], [1, 1, -90, 1.0]])
+
+
+@needs_pygmt
+def test_map_velocities_data_and_model(figdir):
+    mesh = make_tiny_mesh()
+    model = mesh.vel_centroids.Ve * 0.9, mesh.vel_centroids.Vn * 0.9
+    gp.map_velocities(mesh, topography=False, name="obs", show=False)
+    gp.map_velocities(mesh, *model, topography=False, name="fit", show=False)
+    assert pdf_ok(figdir / "WUS_obs.pdf") and pdf_ok(figdir / "WUS_fit.pdf")
+
+
+@needs_pygmt
+def test_map_residuals_in_panels(figdir):
+    import pygmt
+    mesh = make_tiny_mesh()
+    Ve, Vn = mesh.vel_centroids.Ve * 0.9, mesh.vel_centroids.Vn * 0.9
+    fig = pygmt.Figure()
+    for i in gp.panels(fig, 2):
+        if i == 0:
+            gp.map_velocities(mesh, Ve, Vn, fig=fig, topography=False)
+        else:
+            gp.map_residuals(mesh, Ve, Vn, fig=fig, topography=False)
+    assert pdf_ok(gp.save(fig, "fit_resid"))

@@ -279,3 +279,75 @@ def map_mask(mesh, mask, fig=None, color="firebrick", labels=("not significant",
     if own:
         _finish(fig, name, show)
     return fig
+
+
+# ----------------------------------------------------------------------------- velocities
+
+def _vectors(lonlat, Ve, Vn, scale):
+    """Rows (lon, lat, direction counter-clockwise from east, length in cm) for GMT 'v' vectors."""
+    return np.column_stack((lonlat[:, 0], lonlat[:, 1],
+                            np.degrees(np.arctan2(Vn, Ve)), np.hypot(Ve, Vn) * scale))
+
+
+def velocity_scale(mesh, length_cm=1.0):
+    """cm per mm/yr such that the 95th-percentile observed speed is length_cm long."""
+    return length_cm / np.nanpercentile(mesh.vel_centroids.mag()[mesh.ind], 95)
+
+
+def _velocity_defaults(mesh, scale, ref):
+    p95 = np.nanpercentile(mesh.vel_centroids.mag()[mesh.ind], 95)
+    return scale or velocity_scale(mesh), ref or _nice(p95)
+
+
+def _velocity_base(fig, region, s, title, topography):
+    fig.basemap(region=region, projection=s["projection"], frame=_frame(s, title))
+    if topography:
+        pygmt.makecpt(**s["topo_cpt"])
+        fig.grdimage(grid=s["topo_grid"], region=region, cmap=True, shading=True,
+                     transparency=s["topo_transparency"])
+    fig.coast(water=s["water"], **s["coast"])
+
+
+def _reference_arrows(fig, region, scale, ref, s):
+    lon = region[0] + 0.06 * (region[1] - region[0])
+    lat = region[3] - 0.10 * (region[3] - region[2])
+    fig.plot(data=[[lon, lat, 0.0, ref * scale], [lon, lat, 90.0, ref * scale]], **s["ref_vec"])
+    fig.text(x=lon, y=lat, text=f"{ref:g} mm/yr", font=s["ref_font"], justify="TL", offset="0.1c/-0.15c")
+
+
+def _velocity_map(mesh, layers, fig, scale, ref, title, topography, creep, region, name, show, style):
+    """Shared body: layers is a list of (Ve, Vn, vector-style key) drawn in order."""
+    _require_pygmt()
+    s = _style(style)
+    own = fig is None
+    fig = pygmt.Figure() if own else fig
+    region = region or region_of(mesh)
+    scale, ref = _velocity_defaults(mesh, scale, ref)
+    ll = centroid_lonlat(mesh)[mesh.ind]
+    with pygmt.config(**s["config"]):
+        _velocity_base(fig, region, s, title, topography)
+        if creep:
+            _plot_creep(fig, mesh, s)
+        for Ve, Vn, key in layers:
+            fig.plot(data=_vectors(ll, np.asarray(Ve)[mesh.ind], np.asarray(Vn)[mesh.ind], scale), **s[key])
+        _scale_bar(fig, region, s)
+        _reference_arrows(fig, region, scale, ref, s)
+    if own:
+        _finish(fig, name, show)
+    return fig
+
+
+def map_velocities(mesh, Ve=None, Vn=None, fig=None, scale=None, ref=None, title=None, topography=True,
+                   creep=True, region=None, name=None, show=True, style=None):
+    """Observed centroid velocities (gray) on shaded topography; model velocities (red) if Ve/Vn given."""
+    layers = [(mesh.vel_centroids.Ve, mesh.vel_centroids.Vn, "data_vec")]
+    if Ve is not None:
+        layers.append((Ve, Vn, "model_vec"))
+    return _velocity_map(mesh, layers, fig, scale, ref, title, topography, creep, region, name, show, style)
+
+
+def map_residuals(mesh, Ve, Vn, fig=None, scale=None, ref=None, title=None, topography=True,
+                  creep=True, region=None, name=None, show=True, style=None):
+    """Residual velocities: observed centroid velocities minus the model (Ve, Vn)."""
+    layers = [(mesh.vel_centroids.Ve - np.asarray(Ve), mesh.vel_centroids.Vn - np.asarray(Vn), "resid_vec")]
+    return _velocity_map(mesh, layers, fig, scale, ref, title, topography, creep, region, name, show, style)
