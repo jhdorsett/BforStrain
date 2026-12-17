@@ -27,7 +27,7 @@ STYLE = {
               "borders": "2/0.2p,darkgray,solid"},
     "water": "white",                 # velocity maps only; would hide offshore triangles
     "edge_pen": "0.05p,gray30",       # mesh edges when edges=True
-    "seam_pen": "0.1p+z",             # hairline in the fill colour, hides seams between triangles
+    "seam_pen": None,                 # no outline (GMT ignores +z pen colours with per-segment -Z)
     "creep_pen": "0.6p,black",
     "mask_off": "lightgray",
     "data_vec": {"style": "v0.1c+e+n0.3/0.2", "fill": "gray25", "pen": "gray25"},
@@ -41,6 +41,7 @@ STYLE = {
     "scalebar_box": "r2.8/1.2",       # white box (cm) behind the map scale
     "ext_pen": "1p,red",
     "short_pen": "1p,blue",
+    "cross_halo": "2.5p,white",       # drawn under the crosses so they read on any background
     "bowtie": {"fill": "gray60", "pen": "0.2p,gray30", "transparency": 40},
     "panel_gap": 3.0,                 # cm between panels (room for the colorbar)
     "panel_font": "10p,Helvetica-Bold",
@@ -198,6 +199,17 @@ def _scale_bar(fig, region, s):
     fig.basemap(map_scale=f"g{lon}/{lat}+w{km:g}k+f+lkm")
 
 
+def _key_box(fig, region, s, width_cm, height_cm):
+    """White box in the top-right corner of the map for a legend key.
+    Returns its centre (lon, lat) and the degrees per cm in x and y."""
+    dx = (region[1] - region[0]) / _width_cm(s)
+    dy = (region[3] - region[2]) / _height_cm(region, s)
+    lon = region[1] - (width_cm / 2 + 0.2) * dx
+    lat = region[3] - (height_cm / 2 + 0.2) * dy
+    fig.plot(x=[lon], y=[lat], style=f"r{width_cm:.2f}/{height_cm:.2f}", fill="white", transparency=30)
+    return lon, lat, dx, dy
+
+
 def save(fig, name, prefix=None, folder=None, dpi=None):
     """Write fig to <folder>/<prefix>_<name>.pdf and return the path."""
     folder = folder or STYLE["folder"]
@@ -309,10 +321,13 @@ def _velocity_base(fig, region, s, title, topography):
 
 
 def _reference_arrows(fig, region, scale, ref, s):
-    lon = region[0] + 0.06 * (region[1] - region[0])
-    lat = region[3] - 0.10 * (region[3] - region[2])
-    fig.plot(data=[[lon, lat, 0.0, ref * scale], [lon, lat, 90.0, ref * scale]], **s["ref_vec"])
-    fig.text(x=lon, y=lat, text=f"{ref:g} mm/yr", font=s["ref_font"], justify="TL", offset="0.1c/-0.15c")
+    """East and north reference arrows of `ref` mm/yr with a label, on a white box (top right)."""
+    length = ref * scale
+    h = length + 1.0
+    lon, lat, dx, dy = _key_box(fig, region, s, max(length + 0.8, 2.2), h)
+    x0, y0 = lon - length / 2 * dx, lat + (0.6 - h / 2) * dy
+    fig.plot(data=[[x0, y0, 0.0, length], [x0, y0, 90.0, length]], **s["ref_vec"])
+    fig.text(x=lon, y=lat + (0.3 - h / 2) * dy, text=f"{ref:g} mm/yr", font=s["ref_font"], justify="MC")
 
 
 def _velocity_map(mesh, layers, fig, scale, ref, title, topography, creep, region, name, show, style):
@@ -363,19 +378,25 @@ def _plot_bowties(fig, lonlat, az, half, size, s):
 
 
 def _plot_crosses(fig, lonlat, e1, e2, az, scale, s):
-    """Principal-rate crosses: positive (extension) arms red, negative (shortening) arms blue."""
-    for sign, pen in ((1.0, s["ext_pen"]), (-1.0, s["short_pen"])):
-        data = np.column_stack((lonlat, np.where(sign * e1 > 0, e1, 0.0),
-                                np.where(sign * e2 > 0, e2, 0.0), az))
+    """Principal-rate crosses: positive (extension) arms red, negative (shortening) arms blue,
+    drawn over a white halo so they read on any background."""
+    layers = [(np.column_stack((lonlat, np.where(sign * e1 > 0, e1, 0.0),
+                                np.where(sign * e2 > 0, e2, 0.0), az)), pen)
+              for sign, pen in ((1.0, s["ext_pen"]), (-1.0, s["short_pen"]))]
+    for data, _ in layers:
+        fig.velo(data=data, spec=f"x{scale:.6g}c", pen=s["cross_halo"])
+    for data, pen in layers:
         fig.velo(data=data, spec=f"x{scale:.6g}c", pen=pen)
 
 
 def _reference_cross(fig, region, ref, scale, unit, s):
-    lon = region[0] + 0.08 * (region[1] - region[0])
-    lat = region[3] - 0.10 * (region[3] - region[2])
-    fig.velo(data=[[lon, lat, ref, 0.0, 0.0]], spec=f"x{scale:.6g}c", pen=s["ext_pen"])
-    fig.velo(data=[[lon, lat, 0.0, -ref, 0.0]], spec=f"x{scale:.6g}c", pen=s["short_pen"])
-    fig.text(x=lon, y=lat, text=f"{ref:g} {unit}strain/yr", font=s["ref_font"], justify="ML", offset="0.7c/0c")
+    """Reference cross of `ref` strain rate with a label, on a white box (top right)."""
+    arm = ref * scale
+    h = 2 * arm + 1.0
+    lon, lat, dx, dy = _key_box(fig, region, s, max(2 * arm + 0.6, 2.8), h)
+    _plot_crosses(fig, np.array([[lon, lat + 0.25 * dy]]), np.array([ref]), np.array([-ref]),
+                  np.array([0.0]), scale, s)
+    fig.text(x=lon, y=lat + (0.3 - h / 2) * dy, text=f"{ref:g} {unit}strain/yr", font=s["ref_font"], justify="MC")
 
 
 def map_principal(mesh, results, spacing_deg=0.5, fig=None, unit="nano", cross_scale=None, ref=None,
