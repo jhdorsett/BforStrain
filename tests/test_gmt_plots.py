@@ -276,3 +276,54 @@ def test_map_principal_without_realizations_skips_bowties(figdir, monkeypatch, c
     gp.map_principal(mesh, fake_results(mesh, 3), spacing_deg=0.1, name="principal_nb", show=False)
     assert pdf_ok(figdir / "WUS_principal_nb.pdf")
     assert "without bowties" in capsys.readouterr().out
+
+
+# --- final-review fixes
+
+def test_auto_spacing_puts_sites_about_a_bowtie_apart():
+    s = gp._style(None)
+    # West US: 31 degrees across an 11 cm map, 0.8 cm bowties -> ~2.7 degrees
+    assert gp.auto_spacing([-127, -96, 26, 54], s, 0.8) == pytest.approx(1.2 * 0.8 * 31 / 11)
+
+
+@needs_pygmt
+def test_map_principal_default_spacing_is_derived_from_the_map(figdir, monkeypatch):
+    seen = []
+    real = gp.thin_sites
+    monkeypatch.setattr(gp, "thin_sites", lambda mesh, spacing: seen.append(spacing) or real(mesh, spacing))
+    mesh = make_tiny_mesh()
+    gp.map_principal(mesh, fake_results(mesh, 20), name="auto", show=False)
+    assert seen == [pytest.approx(gp.auto_spacing(gp.region_of(mesh), gp._style(None), 0.8))]
+
+
+def test_axis_spread_measures_around_given_centre():
+    az = np.array([10.0, 20.0, 30.0])
+    _, around_mean = gp.axis_spread(az, q=100)
+    _, around_zero = gp.axis_spread(az, q=100, center=0.0)
+    assert around_mean == pytest.approx(10.0) and around_zero == pytest.approx(30.0)
+
+
+@needs_pygmt
+def test_map_principal_bowties_are_centred_on_the_drawn_axis(figdir, monkeypatch):
+    params.uncertainty = True
+    drawn = []
+    monkeypatch.setattr(gp, "_plot_bowties", lambda fig, ll, az, half, size, s: drawn.append((az, half)))
+    mesh = make_tiny_mesh()
+    res = fake_results(mesh, 20)
+    gp.map_principal(mesh, res, spacing_deg=0.1, show=False)
+    az, half = drawn[0]
+    sites = gp.thin_sites(mesh, 0.1)
+    az_r = gp.principal_axes(res.Exx[:, sites], res.Exy[:, sites], res.Eyy[:, sites])[2]
+    np.testing.assert_allclose(half, gp.axis_spread(az_r.T, 95, center=az)[1])
+
+
+@needs_pygmt
+def test_map_principal_bowties_follow_the_data_not_the_flag(figdir, monkeypatch, capsys):
+    monkeypatch.setattr(params, "betas", [35, 45])
+    mesh = make_tiny_mesh()
+    monkeypatch.setattr(params, "uncertainty", False)          # stale flag, but 20 realizations
+    gp.map_principal(mesh, fake_results(mesh, 20), spacing_deg=0.1, show=False)
+    assert "without bowties" not in capsys.readouterr().out
+    monkeypatch.setattr(params, "uncertainty", True)           # stale flag, but one row per beta
+    gp.map_principal(mesh, fake_results(mesh, 2), spacing_deg=0.1, show=False)
+    assert "without bowties" in capsys.readouterr().out

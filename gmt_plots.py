@@ -112,12 +112,14 @@ def principal_axes(Exx, Exy, Eyy):
     return mean + radius, mean - radius, az_short
 
 
-def axis_spread(az, q=95):
+def axis_spread(az, q=95, center=None):
     """Axial statistics of azimuths (degrees) along the last axis: the mean axis in [0, 180)
-    from doubled angles, and half-angle = q-th percentile of |deviation| from it (max 90)."""
+    from doubled angles, and half-angle = q-th percentile of |deviation| (max 90) from
+    `center` if given (e.g. the axis actually drawn), else from that mean."""
     az = np.asarray(az, dtype=float)
     mean = np.asarray((np.degrees(np.angle(np.exp(2j * np.radians(az)).mean(axis=-1))) / 2) % 180.0)
-    dev = np.abs((az - mean[..., None] + 90.0) % 180.0 - 90.0)
+    ref = mean if center is None else np.asarray(center, dtype=float)
+    dev = np.abs((az - ref[..., None] + 90.0) % 180.0 - 90.0)
     return mean, np.minimum(np.percentile(dev, q, axis=-1), 90.0)
 
 
@@ -399,17 +401,27 @@ def _reference_cross(fig, region, ref, scale, unit, s):
     fig.text(x=lon, y=lat + (0.3 - h / 2) * dy, text=f"{ref:g} {unit}strain/yr", font=s["ref_font"], justify="MC")
 
 
-def map_principal(mesh, results, spacing_deg=0.5, fig=None, unit="nano", cross_scale=None, ref=None,
-                  bowtie_size=0.8, q=95, title=None, creep=True, region=None, name=None, show=True,
-                  style=None):
+def auto_spacing(region, s, bowtie_size):
+    """Site spacing (degrees) that puts crosses about one bowtie apart on the map."""
+    return 1.2 * bowtie_size * (region[1] - region[0]) / _width_cm(s)
+
+
+def map_principal(mesh, results, spacing_deg=None, fig=None, unit="nano", cross_scale=None, ref=None,
+                  bowtie_size=0.8, q=95, bowties=None, title=None, creep=True, region=None, name=None,
+                  show=True, style=None):
     """Principal strain-rate crosses (extension red, shortening blue) over the dilatation map,
-    each on a gray bowtie showing the q % spread of the shortening axis across realizations
-    (needs params.uncertainty = True; otherwise crosses only)."""
+    each on a gray bowtie showing the q % spread of the shortening axis across realizations.
+    spacing_deg defaults to about one bowtie between sites (auto_spacing). bowties defaults to
+    True when results hold realizations (more rows than params.betas), i.e. the inversion ran
+    with params.uncertainty = True; otherwise only crosses are drawn."""
     _require_pygmt()
     s = _style(style)
     own = fig is None
     fig = pygmt.Figure() if own else fig
     region = region or region_of(mesh)
+    spacing_deg = spacing_deg or auto_spacing(region, s, bowtie_size)
+    if bowties is None:
+        bowties = np.shape(results.Exx)[0] > len(params.betas)
 
     dil = to_strain_units(np.mean(results.dilatation, axis=0), unit)
     lim = float(np.nanpercentile(np.abs(dil), 98)) or 1.0
@@ -425,12 +437,13 @@ def map_principal(mesh, results, spacing_deg=0.5, fig=None, unit="nano", cross_s
     ref = ref or _nice(big)
 
     with pygmt.config(**s["config"]):
-        if params.uncertainty:
+        if bowties:
             az_r = principal_axes(results.Exx[:, sites], results.Exy[:, sites], results.Eyy[:, sites])[2]
-            _, half = axis_spread(az_r.T, q)
+            _, half = axis_spread(az_r.T, q, center=az)    # spread around the axis actually drawn
             _plot_bowties(fig, ll, az, half, bowtie_size, s)
         else:
-            print("map_principal: params.uncertainty is False (no realizations); drawing crosses without bowties.")
+            print("map_principal: results have no realizations (one row per beta; run the inversion "
+                  "with params.uncertainty = True); drawing crosses without bowties.")
         _plot_crosses(fig, ll, e1, e2, az, cross_scale, s)
         _reference_cross(fig, region, ref, cross_scale, unit, s)
     if own:
