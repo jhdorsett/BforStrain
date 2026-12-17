@@ -351,3 +351,67 @@ def map_residuals(mesh, Ve, Vn, fig=None, scale=None, ref=None, title=None, topo
     """Residual velocities: observed centroid velocities minus the model (Ve, Vn)."""
     layers = [(mesh.vel_centroids.Ve - np.asarray(Ve), mesh.vel_centroids.Vn - np.asarray(Vn), "resid_vec")]
     return _velocity_map(mesh, layers, fig, scale, ref, title, topography, creep, region, name, show, style)
+
+
+# ----------------------------------------------------------------------------- principal directions
+
+def _plot_bowties(fig, lonlat, az, half, size, s):
+    """Two opposite geographic wedges per site, centred on the axis az with half-angle half."""
+    rows = [[lon, lat, c - h, c + h]
+            for (lon, lat), a, h in zip(lonlat, az, half) for c in (a, a + 180.0)]
+    fig.plot(data=np.array(rows), style=f"W{size}c", **s["bowtie"])
+
+
+def _plot_crosses(fig, lonlat, e1, e2, az, scale, s):
+    """Principal-rate crosses: positive (extension) arms red, negative (shortening) arms blue."""
+    for sign, pen in ((1.0, s["ext_pen"]), (-1.0, s["short_pen"])):
+        data = np.column_stack((lonlat, np.where(sign * e1 > 0, e1, 0.0),
+                                np.where(sign * e2 > 0, e2, 0.0), az))
+        fig.velo(data=data, spec=f"x{scale:.6g}c", pen=pen)
+
+
+def _reference_cross(fig, region, ref, scale, unit, s):
+    lon = region[0] + 0.08 * (region[1] - region[0])
+    lat = region[3] - 0.10 * (region[3] - region[2])
+    fig.velo(data=[[lon, lat, ref, 0.0, 0.0]], spec=f"x{scale:.6g}c", pen=s["ext_pen"])
+    fig.velo(data=[[lon, lat, 0.0, -ref, 0.0]], spec=f"x{scale:.6g}c", pen=s["short_pen"])
+    fig.text(x=lon, y=lat, text=f"{ref:g} {unit}strain/yr", font=s["ref_font"], justify="ML", offset="0.7c/0c")
+
+
+def map_principal(mesh, results, spacing_deg=0.5, fig=None, unit="nano", cross_scale=None, ref=None,
+                  bowtie_size=0.8, q=95, title=None, creep=True, region=None, name=None, show=True,
+                  style=None):
+    """Principal strain-rate crosses (extension red, shortening blue) over the dilatation map,
+    each on a gray bowtie showing the q % spread of the shortening axis across realizations
+    (needs params.uncertainty = True; otherwise crosses only)."""
+    _require_pygmt()
+    s = _style(style)
+    own = fig is None
+    fig = pygmt.Figure() if own else fig
+    region = region or region_of(mesh)
+
+    dil = to_strain_units(np.mean(results.dilatation, axis=0), unit)
+    lim = float(np.nanpercentile(np.abs(dil), 98)) or 1.0
+    map_field(mesh, dil, fig=fig, cmap="polar", series=[-lim, lim], label="Dilatation rate",
+              unit=strain_label(unit), title=title, creep=creep, region=region, style=style)
+
+    sites = thin_sites(mesh, spacing_deg)
+    ll = centroid_lonlat(mesh)[sites]
+    mean_tensor = [to_strain_units(np.mean(getattr(results, k), axis=0)[sites], unit) for k in ("Exx", "Exy", "Eyy")]
+    e1, e2, az = principal_axes(*mean_tensor)
+    big = np.nanpercentile(np.abs(np.r_[e1, e2]), 95)
+    cross_scale = cross_scale or 0.4 / big
+    ref = ref or _nice(big)
+
+    with pygmt.config(**s["config"]):
+        if params.uncertainty:
+            az_r = principal_axes(results.Exx[:, sites], results.Exy[:, sites], results.Eyy[:, sites])[2]
+            _, half = axis_spread(az_r.T, q)
+            _plot_bowties(fig, ll, az, half, bowtie_size, s)
+        else:
+            print("map_principal: params.uncertainty is False (no realizations); drawing crosses without bowties.")
+        _plot_crosses(fig, ll, e1, e2, az, cross_scale, s)
+        _reference_cross(fig, region, ref, cross_scale, unit, s)
+    if own:
+        _finish(fig, name, show)
+    return fig

@@ -250,3 +250,29 @@ def test_map_residuals_in_panels(figdir):
         else:
             gp.map_residuals(mesh, Ve, Vn, fig=fig, topography=False)
     assert pdf_ok(gp.save(fig, "fit_resid"))
+
+
+def fake_results(mesh, rows, seed=0):
+    """post_process()-shaped results: (rows, ntri) arrays in micro-strain/yr."""
+    rng = np.random.default_rng(seed)
+    n = mesh.tri.shape[0]
+    E = rng.normal(0.0, 0.05, (3, 1, n)) + rng.normal(0.0, 0.005, (3, rows, n))
+    return types.SimpleNamespace(Exx=E[0], Exy=E[1], Eyy=E[2], dilatation=E[0] + E[2])
+
+
+@needs_pygmt
+def test_map_principal_with_realizations(figdir, monkeypatch, capsys):
+    monkeypatch.setattr(params, "uncertainty", True)
+    mesh = make_tiny_mesh()
+    gp.map_principal(mesh, fake_results(mesh, 20), spacing_deg=0.1, name="principal", show=False)
+    assert pdf_ok(figdir / "WUS_principal.pdf")
+    assert "without bowties" not in capsys.readouterr().out
+
+
+@needs_pygmt
+def test_map_principal_without_realizations_skips_bowties(figdir, monkeypatch, capsys):
+    monkeypatch.setattr(params, "uncertainty", False)
+    mesh = make_tiny_mesh()
+    gp.map_principal(mesh, fake_results(mesh, 3), spacing_deg=0.1, name="principal_nb", show=False)
+    assert pdf_ok(figdir / "WUS_principal_nb.pdf")
+    assert "without bowties" in capsys.readouterr().out
