@@ -20,6 +20,8 @@ shown inline and saved as PDF (300 dpi).
 | Strain units | Default nanostrain/yr (10⁻⁹/yr, i.e. ×1000 of the native µstrain/yr) with log₁₀ for max shear; µstrain available via a flag |
 | Topography | Shaded `@earth_relief_01m` background only on velocity maps |
 | Matplotlib methods | `Mesh.plot` / `Mesh.plot_vels` stay unchanged |
+| Color convention | Extension red, shortening/contraction blue — for principal-strain crosses and dilatation |
+| Principal directions | Crosses thinned to a regular lon/lat spacing, drawn over the dilatation map, each on a gray bowtie showing the 95 % spread of the axis direction |
 
 ## Style (shared `STYLE` dict, overridable per call)
 
@@ -51,6 +53,24 @@ Does not get imported by `bForStrain.py` or `tools.py` (inversion runs without P
 - `map_velocities(mesh, Ve, Vn, model=None, ...)`: topography, centroid data arrows,
   optional model arrows, reference arrows.
 - `map_residuals(mesh, Ve, Vn, ...)`: data − model arrows.
+- `principal_axes(Exx, Exy, Eyy) -> (e1, e2, az_short)`: principal rates (e1 ≥ e2,
+  extension positive) and azimuth of the shortening (e2) axis in degrees clockwise
+  from north, in [0, 180). Pure Python.
+- `axis_spread(az_realizations, q=95) -> (mean_az, half_angle)`: axial statistics
+  over realizations — mean axis from doubled angles (`arg(mean(exp(2iθ)))/2`), and
+  half-angle = q-th percentile of the absolute axial deviation from that mean, capped
+  at 90°. Pure Python.
+- `thin_sites(mesh, spacing_deg=0.5) -> indices`: for each lon/lat cell of the given
+  spacing that contains triangle centroids, the triangle whose centroid is closest to
+  the cell centre. Pure Python.
+- `map_principal(mesh, results, spacing_deg=0.5, fig=None, ...)`: dilatation map
+  (`polar`, extension red) underneath; at each thinned site the mean-tensor cross
+  (`fig.velo` with an `x` spec: extension arms red, shortening arms blue, length ∝
+  rate) drawn on top of a gray semi-transparent bowtie — two opposite wedges centred on
+  the shortening axis with half-angle from `axis_spread`, fixed radius. Reference cross
+  labelled in nanostrain/yr. Bowties need realizations (`params.uncertainty = True`);
+  without them only the crosses are drawn and a note is printed. Because the two axes
+  are perpendicular in 2-D, one bowtie describes the direction uncertainty of both.
 - `panels(fig, n, gap='3c')`: generator over panel indices `0..n-1`; before each panel
   after the first it calls `fig.shift_origin(xshift=<map width + gap>)`, and after the
   caller draws it adds the label a), b), … in the top-left corner. Usage:
@@ -71,12 +91,13 @@ Does not get imported by `bForStrain.py` or `tools.py` (inversion runs without P
 | 3 | Observed velocities | `map_velocities` | — |
 | 4 | Fit \| residuals (duplicate cell removed) | 2 panels | — |
 | 5 | Max shear mean \| 2σ | 2 panels | `turbo`, log₁₀ nanostrain/yr |
-| 6 | Dilatation mean \| 2σ | 2 panels | `polar` reversed (contraction red, extension blue); 2σ `turbo` |
+| 6 | Dilatation mean \| 2σ | 2 panels | `polar` (contraction blue, extension red); 2σ `turbo` |
 | 7 | Max shear > 2σ \| > 1σ | 2 panels, `map_mask` | two-class |
 | 8 | \|mean\|/σ for shear \| dilatation (titles corrected) | 2 panels | `viridis`, 0–5 |
 | 9 | Dilatation > 2σ \| > 1σ | 2 panels, `map_mask` | two-class |
 | 10 | Any strain component > 2σ \| > 1σ | 2 panels, `map_mask` | two-class |
 | 11 | Principal strain > 2σ \| > 1.5σ \| > 1σ | 3 panels, `map_mask` | two-class |
+| 12 | *New:* principal directions | `map_principal`, single map | dilatation (`polar`) underneath; crosses + bowties |
 
 ## Dependency
 
@@ -89,6 +110,12 @@ Add `pygmt` to `environment.yml` (conda-forge, which also installs GMT).
 - `triangles_to_segments`: polygon count, closure, `-Z` values, lon/lat coordinates,
   NaN triangles skipped.
 - `to_strain_units`: ×1000 conversion, log₁₀ with floor, µstrain passthrough.
+- `principal_axes`: pure shear / uniaxial cases give the expected rates and azimuths;
+  azimuth convention (clockwise from north) and extension-positive sign.
+- `axis_spread`: tight realizations around a known axis → small half-angle and correct
+  mean; realizations straddling 0°/180° handled (axial wrap); isotropic noise → wide
+  half-angle capped at 90°.
+- `thin_sites`: one site per occupied cell, nearest-to-centre choice.
 - Smoke tests (skipped when PyGMT is missing): each map function and `panels` writes a
   non-empty PDF for a tiny synthetic mesh.
 - Visual check: a scratch script runs the notebook's figure cells on the small
@@ -97,5 +124,5 @@ Add `pygmt` to `environment.yml` (conda-forge, which also installs GMT).
 
 ## Out of scope
 
-New map types not in the notebook (e.g. principal-axis crosses), gridded rendering,
+Other new map types, gridded rendering,
 changes to the matplotlib methods.
