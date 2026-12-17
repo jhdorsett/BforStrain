@@ -152,3 +152,67 @@ def test_thin_sites_one_per_occupied_cell_nearest_centre():
 def test_thin_sites_coarse_spacing_gives_single_site():
     # the tiny mesh spans ~0.6 deg around (-120, 34); one 7-degree cell holds it all
     assert len(gp.thin_sites(make_tiny_mesh(), 7.0)) == 1
+
+
+def pdf_ok(path):
+    return os.path.isfile(path) and os.path.getsize(path) > 1000
+
+
+@pytest.fixture
+def figdir(tmp_path, monkeypatch):
+    monkeypatch.setitem(gp.STYLE, "folder", str(tmp_path))
+    return tmp_path
+
+
+@needs_pygmt
+def test_map_field_saves_pdf(figdir):
+    mesh = make_tiny_mesh()
+    gp.map_field(mesh, np.arange(mesh.tri.shape[0], dtype=float), label="test", unit="mm/yr",
+                 title="Field", edges=True, name="field", show=False)
+    assert pdf_ok(figdir / "WUS_field.pdf")
+
+
+@needs_pygmt
+def test_map_field_handles_non_finite_and_constant_values(figdir):
+    mesh = make_tiny_mesh()
+    vals = np.full(mesh.tri.shape[0], 5.0)
+    vals[:4] = [np.nan, np.inf, -np.inf, np.nan]
+    gp.map_field(mesh, vals, name="const", show=False)
+    gp.map_field(mesh, np.full(mesh.tri.shape[0], np.nan), name="allnan", show=False)
+    assert pdf_ok(figdir / "WUS_const.pdf") and pdf_ok(figdir / "WUS_allnan.pdf")
+
+
+@needs_pygmt
+def test_map_field_draws_creep_traces_when_present(figdir):
+    mesh = make_tiny_mesh(patch_ends=[[-10, 5, 10, 5]], patch_ids=[1], rates=[1.0])
+    mesh.SegEnds = mesh.PatchEnds
+    gp.map_field(mesh, np.ones(mesh.tri.shape[0]), name="creep", show=False)
+    assert pdf_ok(figdir / "WUS_creep.pdf")
+
+
+@needs_pygmt
+def test_map_mask_accepts_bool_and_nan(figdir):
+    mesh = make_tiny_mesh()
+    mask = np.arange(mesh.tri.shape[0]) % 2 == 0
+    gp.map_mask(mesh, mask, name="mask_bool", show=False)
+    m = mask.astype(float)
+    m[:3] = np.nan
+    gp.map_mask(mesh, m, name="mask_nan", show=False)
+    assert pdf_ok(figdir / "WUS_mask_bool.pdf") and pdf_ok(figdir / "WUS_mask_nan.pdf")
+
+
+@needs_pygmt
+def test_panels_compose_and_save(figdir):
+    import pygmt
+    mesh = make_tiny_mesh()
+    fig = pygmt.Figure()
+    seen = []
+    for i in gp.panels(fig, 2):
+        seen.append(i)
+        gp.map_field(mesh, np.full(mesh.tri.shape[0], float(i)), fig=fig, title=f"panel {i}")
+    path = gp.save(fig, "two_panels")
+    assert seen == [0, 1] and pdf_ok(path) and path.endswith("WUS_two_panels.pdf")
+
+
+def test_nice_numbers():
+    assert [gp._nice(x) for x in (0.37, 7.0, 180.0, 260.0, 4900.0)] == [0.25, 5.0, 100.0, 250.0, 2500.0]

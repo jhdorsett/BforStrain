@@ -129,3 +129,153 @@ def thin_sites(mesh, spacing_deg=0.5):
     order = np.lexsort((dist, cells[:, 1], cells[:, 0]))
     _, first = np.unique(cells[order], axis=0, return_index=True)
     return np.sort(order[first])
+
+
+# ----------------------------------------------------------------------------- drawing core
+
+def _require_pygmt():
+    if pygmt is None:
+        raise ImportError("gmt_plots maps need PyGMT: conda install -c conda-forge pygmt")
+
+
+def _style(style):
+    s = dict(STYLE)
+    s.update(style or {})
+    return s
+
+
+def _width_cm(s):
+    return float(s["projection"][1:-1])
+
+
+def _height_cm(region, s):
+    """Height (cm) of a Mercator map of width _width_cm(s) over region."""
+    y = lambda lat: np.log(np.tan(np.pi / 4 + np.radians(lat) / 2))
+    return _width_cm(s) * (y(region[3]) - y(region[2])) / np.radians(region[1] - region[0])
+
+
+def _frame(s, title):
+    return [s["frame"], f"+t{title}"] if title else s["frame"]
+
+
+def _plot_text(fig, text, **kwargs):
+    """Plot GMT-format text data through a temporary file."""
+    with tempfile.NamedTemporaryFile("w", suffix=".gmt", delete=False) as f:
+        f.write(text)
+    try:
+        fig.plot(data=f.name, **kwargs)
+    finally:
+        os.remove(f.name)
+
+
+def _plot_triangles(fig, mesh, values, edges, s):
+    if np.isfinite(np.asarray(values, dtype=float)).any():
+        _plot_text(fig, triangles_to_segments(mesh, values), cmap=True, close=True,
+                   pen=s["edge_pen"] if edges else s["seam_pen"])
+
+
+def _plot_creep(fig, mesh, s):
+    seg = np.asarray(getattr(mesh, "SegEnds", []), dtype=float)
+    if not getattr(mesh, "creeping", False) or seg.size == 0:
+        return
+    a = tools.local2llh(seg[:, 0], seg[:, 1])
+    b = tools.local2llh(seg[:, 2], seg[:, 3])
+    _plot_text(fig, "".join(f">\n{p[0]:.6f} {p[1]:.6f}\n{q[0]:.6f} {q[1]:.6f}\n" for p, q in zip(a, b)),
+               pen=s["creep_pen"])
+
+
+def _nice(x, steps=(1.0, 2.0, 2.5, 5.0)):
+    """Largest 'nice' number (1, 2, 2.5 or 5 x 10^n) not above x."""
+    exp = 10.0 ** np.floor(np.log10(x))
+    return max(m * exp for m in steps if m * exp <= x)
+
+
+def _scale_bar(fig, region, s):
+    lon = region[0] + 0.16 * (region[1] - region[0])
+    lat = region[2] + 0.07 * (region[3] - region[2])
+    km = _nice(0.2 * (region[1] - region[0]) * 111.2 * np.cos(np.radians(lat)))
+    fig.plot(x=[lon], y=[lat], style=s["scalebar_box"], fill="white", transparency=30)
+    fig.basemap(map_scale=f"g{lon}/{lat}+w{km:g}k+f+lkm")
+
+
+def save(fig, name, prefix=None, folder=None, dpi=None):
+    """Write fig to <folder>/<prefix>_<name>.pdf and return the path."""
+    folder = folder or STYLE["folder"]
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"{prefix or STYLE['prefix']}_{name}.pdf")
+    fig.savefig(path, dpi=dpi or STYLE["dpi"])
+    return path
+
+
+def _finish(fig, name, show):
+    if name:
+        save(fig, name)
+    if show:
+        fig.show()
+
+
+def panels(fig, n, style=None):
+    """Iterate over n side-by-side panels of fig, labelling them a), b), ... after drawing."""
+    _require_pygmt()
+    s = _style(style)
+    for i in range(n):
+        if i:
+            fig.shift_origin(xshift=f"{_width_cm(s) + s['panel_gap']}c")
+        yield i
+        with pygmt.config(**s["config"]):
+            fig.text(position="TL", text=f"{'abcdefghij'[i]})", font=s["panel_font"],
+                     offset="0.15c/-0.15c", justify="TL", fill="white")
+
+
+def _auto_series(values):
+    v = np.asarray(values, dtype=float)
+    v = v[np.isfinite(v)]
+    if v.size == 0:
+        return [0.0, 1.0]
+    lo, hi = np.percentile(v, [2, 98])
+    return [lo - 0.5, hi + 0.5] if lo == hi else [float(lo), float(hi)]
+
+
+def _draw_field(fig, mesh, values, region, s, edges, creep, title, colorbar):
+    with pygmt.config(**s["config"]):
+        fig.basemap(region=region, projection=s["projection"], frame=_frame(s, title))
+        _plot_triangles(fig, mesh, values, edges, s)
+        fig.coast(**s["coast"])
+        if creep:
+            _plot_creep(fig, mesh, s)
+        _scale_bar(fig, region, s)
+        fig.colorbar(**colorbar)
+
+
+def map_field(mesh, values, fig=None, cmap="turbo", series=None, reverse=False, label="", unit="",
+              title=None, edges=False, creep=True, region=None, name=None, show=True, style=None):
+    """Fill each mesh triangle with its value (non-finite values left empty)."""
+    _require_pygmt()
+    s = _style(style)
+    own = fig is None
+    fig = pygmt.Figure() if own else fig
+    region = region or region_of(mesh)
+    pygmt.makecpt(cmap=cmap, series=series or _auto_series(values), reverse=reverse, background="o")
+    frame = [f"xaf+l{label}" if label else "xaf"] + ([f"y+l{unit}"] if unit else [])
+    length = 0.8 * _height_cm(region, s)
+    _draw_field(fig, mesh, values, region, s, edges, creep, title,
+                dict(frame=frame, position=f"JMR+o0.5c/0c+w{length:.2f}c+v+e"))
+    if own:
+        _finish(fig, name, show)
+    return fig
+
+
+def map_mask(mesh, mask, fig=None, color="firebrick", labels=("not significant", "significant"),
+             title=None, creep=True, region=None, name=None, show=True, style=None):
+    """Two-class map of a boolean (or 0/1) per-triangle mask; NaN cells are left empty."""
+    _require_pygmt()
+    s = _style(style)
+    own = fig is None
+    fig = pygmt.Figure() if own else fig
+    region = region or region_of(mesh)
+    pygmt.makecpt(cmap=f"{s['mask_off']},{color}", series=[0, 1, 1], color_model="+c" + ",".join(labels))
+    _draw_field(fig, mesh, np.asarray(mask, dtype=float), region, s, False, creep, title,
+                dict(position="JMR+o0.5c/0c+w3c+v", equalsize=0.3))
+    if own:
+        _finish(fig, name, show)
+    return fig
