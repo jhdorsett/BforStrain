@@ -364,12 +364,6 @@ class inversion_results:
         self.dhats=[]
         self.chi2=[]
 
-        if params.uncertainty:
-            self.Cov_Ve = []
-            self.Cov_Vn = []
-            self.Cov_exx = []
-            self.Cov_eyy = []
-            self.Cov_exy = []
 
     def post_process(self):
         # overwrite the previous lists with new numpy arrays
@@ -521,26 +515,16 @@ def Inversion(mesh):
             if params.twostep:
                 Ginv += params.gamma**2 * L_iter.T @ L_iter
 
+            # body-force covariance Cov_bf = G# G#^T with G# = Ginv^-1 Gw^T (data covariance is
+            # excluded because Gw is weighted); G# z has covariance Cov_bf for z ~ N(0, I), so each
+            # column of dM is one whole body-force perturbation
             tic = time.time()
-            Gsharp = scipy.linalg.lstsq(Ginv,Gw.T,lapack_driver='gelsy')[0]
+            rng = np.random.default_rng()
+            R = scipy.linalg.cholesky(Ginv)            # Ginv = R^T R
+            Gsharp = scipy.linalg.cho_solve((R, False), Gw.T)
+            dM = Gsharp @ rng.standard_normal((Gw.shape[0], params.num))
             T = time.time() - tic
-            print(f"Completed uncertainty inversion in: {T:.1f} seconds")
-
-            # Error propagation for strain rates
-            Cov_bf = Gsharp @ Gsharp.T  # Note, data covariance is excluded because Gw is weighted
-            Cov_exx = GExx @ Cov_bf @ GExx.T
-            Cov_exy = GExy @ Cov_bf @ GExy.T
-            Cov_eyy = GEyy @ Cov_bf @ GEyy.T
-
-            # Error propagation for velocities
-            Cov_Ve = GVe @ Cov_bf @ GVe.T
-            Cov_Vn = GVn @ Cov_bf @ GVn.T
-
-            results.Cov_exx.append(Cov_exx)
-            results.Cov_eyy.append(Cov_eyy)
-            results.Cov_exy.append(Cov_exy)
-            results.Cov_Ve.append(Cov_Ve)
-            results.Cov_Vn.append(Cov_Vn)
+            print(f"Sampled {params.num} body-force realizations in: {T:.1f} seconds")
 
         # computed strain rates and velocities
         Exxs = GExx @ mhat
@@ -552,18 +536,14 @@ def Inversion(mesh):
 
         chi2=sum((d/sig - dhat/sig)**2)/(d.shape[0])
 
-        # for each results vector, generate a set of n (specified as params.num) noisey data points
-        # noise generated using covariance matrices computed above
+        # params.num realizations: each body-force perturbation mapped through every Green's
+        # function, so the fields of one realization are consistent with each other
         if params.uncertainty:
-            print("Generating uncertainty matrices. Warning: this is very slow.")
-            J = np.zeros(Cov_exx.shape[0])  
-            # Generate Exx realizations
-            rng = np.random.default_rng()
-            Exxs = (Exxs + rng.multivariate_normal(J, Cov_exx, params.num, method='eigh')).T
-            Exys = (Exys + rng.multivariate_normal(J, Cov_exy, params.num, method='eigh')).T
-            Eyys = (Eyys + rng.multivariate_normal(J, Cov_eyy, params.num, method='eigh')).T
-            Ves  = (Ves  + rng.multivariate_normal(J, Cov_Ve,  params.num, method='eigh')).T
-            Vns  = (Vns  + rng.multivariate_normal(J, Cov_Vn,  params.num, method='eigh')).T
+            Exxs = Exxs[:, None] + GExx @ dM
+            Exys = Exys[:, None] + GExy @ dM
+            Eyys = Eyys[:, None] + GEyy @ dM
+            Ves  = Ves[:, None]  + GVe @ dM
+            Vns  = Vns[:, None]  + GVn @ dM
 
         results.mhats.append(mhat)
         results.dhats.append(dhat)
