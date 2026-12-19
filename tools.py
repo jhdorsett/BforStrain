@@ -582,3 +582,15 @@ def make_triangular_patch_stuff(tri, p):
         'area_faces': area_faces
     }
     return patch_stuff
+
+
+def principal_axes(Exx, Exy, Eyy):
+    """Principal strain rates e1 >= e2 (extension positive) and the azimuth of the e2
+    (shortening) axis in degrees clockwise from north, in [0, 180); x is east, y is north.
+    Vectorized: inputs may be arrays of any shape, e.g. (realizations, triangles)."""
+    Exx, Exy, Eyy = (np.asarray(a, dtype=float) for a in (Exx, Exy, Eyy))
+    mean = (Exx + Eyy) / 2
+    radius = np.sqrt(((Exx - Eyy) / 2) ** 2 + Exy ** 2)
+    phi1 = 0.5 * np.degrees(np.arctan2(2 * Exy, Exx - Eyy))   # e1 axis, counter-clockwise from east
+    az_short = (-phi1) % 180.0                                 # e2 axis = phi1 + 90, as an azimuth
+    return mean + radius, mean - radius, az_short

@@ -12,6 +12,7 @@ import numpy as np
 
 import params
 import tools
+from tools import principal_axes  # noqa: F401  (re-exported for gmt_plots users)
 
 try:
     import pygmt
@@ -99,17 +100,6 @@ def triangles_to_segments(mesh, values):
         lines.append(f"> -Z{v:.10g}")
         lines.extend(f"{lon:.6f} {lat:.6f}" for lon, lat in ll[np.append(tri, tri[0])])
     return "\n".join(lines) + "\n"
-
-
-def principal_axes(Exx, Exy, Eyy):
-    """Principal rates e1 >= e2 (extension positive) and the azimuth of the e2 (shortening)
-    axis in degrees clockwise from north, in [0, 180). x is east, y is north."""
-    Exx, Exy, Eyy = (np.asarray(a, dtype=float) for a in (Exx, Exy, Eyy))
-    mean = (Exx + Eyy) / 2
-    radius = np.sqrt(((Exx - Eyy) / 2) ** 2 + Exy ** 2)
-    phi1 = 0.5 * np.degrees(np.arctan2(2 * Exy, Exx - Eyy))   # e1 axis, counter-clockwise from east
-    az_short = (-phi1) % 180.0                                 # e2 axis = phi1 + 90, as an azimuth
-    return mean + radius, mean - radius, az_short
 
 
 def axis_spread(az, q=95, center=None):

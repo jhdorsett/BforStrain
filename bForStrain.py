@@ -406,40 +406,6 @@ class inversion_results:
         self.Exy = Exy_r
         self.Eyy = Eyy_r
 
-    # returns eigenvectors and values of computed 2D strain tensor
-    def compute_Eeig(self):
-        n = self.Exx.shape[0]
-        m = self.Exx.shape[1]
-        # Initialize arrays to store results
-        self.minVecs = np.zeros((2, n, m))
-        self.maxVecs = np.zeros((2, n, m))
-        self.minvals = np.zeros((n, m))
-        self.maxvals = np.zeros((n, m))
-
-        for j in range(m):
-            for k in range(n):
-
-                Exx = self.Exx[k,j]
-                Exy = self.Exy[k,j]
-                Eyy = self.Eyy[k,j]
-
-                E = np.array([(Exx, Exy),
-                              (Exy,Eyy)])
-                
-                [val, vec] = np.linalg.eig(E)[0:2]
-                
-                # Sort eigenvalues and eigenvectors
-                idx = np.argsort(val)
-                val = val[idx]
-                vec = vec[:, idx]
-                
-                # Store results
-                self.minVecs[:, k, j] = vec[:, 0]
-                self.maxVecs[:, k, j] = vec[:, 1]
-                self.minvals[k, j] = val[0]
-                self.maxvals[k, j] = val[1]
-
-
     def save(self,filename=False):
         import pickle
         # if file unspecified, generate default name
