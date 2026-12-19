@@ -1,11 +1,13 @@
+### Choose ONE configuration: uncomment it and comment out the other
+
 ### Alpides configuration
 
-gps_file = 'data/GNSS_velocities_alpides.txt'    
-creeping_file = []
-origin = [32.5, 35]
-lon_range = [-20,150]
-lat_range = [5, 60] 
-nom_node_spacing = 400.
+# gps_file = 'data/GNSS_velocities_alpides.txt'
+# creeping_file = []
+# origin = [32.5, 35]
+# lon_range = [-20,150]
+# lat_range = [5, 60]
+# nom_node_spacing = 400.
 
 ### West US configuration
 

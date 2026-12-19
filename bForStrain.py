@@ -15,16 +15,17 @@ import time
 
 class bounding_box:
 
-    def __init__(self,range=False):
-        # by default, will create bounding box in local CRS using 
+    def __init__(self,range=None):
+        # by default, will create bounding box in local CRS using
         # the lon/lat ranges specified in input file
         # specify range as range[:,0]=minx,maxx
         #                  range[:,1]=miny,maxy
-        if not range:
+        if range is None or range is False:
             [self.minx, self.miny] = tools.llh2local(params.lon_range[0],params.lat_range[0])
             [self.maxx, self.maxy] = tools.llh2local(params.lon_range[1],params.lat_range[1])
             
         else:
+            range = np.asarray(range, dtype=float)
             [self.minx, self.miny] = range[0,:]
             [self.maxx, self.maxy] = range[1,:]
 
@@ -71,8 +72,8 @@ def load(filename):
     if filename[-4:] != (".pkl"):
         print("Mesh must be a .pkl file. Use Mesh.save_mesh, not Mesh.save_mesh_vtk.")
 
-    pkl_file = open(filename,'rb')
-    return(pickle.load(pkl_file))
+    with open(filename,'rb') as pkl_file:
+        return(pickle.load(pkl_file))
 
 class Mesh:
     def __init__(self,file):
@@ -115,12 +116,14 @@ class Mesh:
         
         elts=self.nodes[self.tri]
         self.tri_centroids = np.mean(elts, axis=1)
-        data_tri=np.zeros(self.xy_gps.shape[0])
 
-        for k, tri in enumerate(elts):
-            path=MPLpoly.Path(tri)
-            inside=path.contains_points(self.xy_gps)
-            data_tri[inside]=k
+        # assign each station to exactly one triangle (stations on edges/vertices included);
+        # stations outside the mesh get -1 and are not used
+        triang = tri.Triangulation(self.nodes[:, 0], self.nodes[:, 1], self.tri)
+        data_tri = triang.get_trifinder()(self.xy_gps[:, 0], self.xy_gps[:, 1])
+        n_out = np.sum(data_tri < 0)
+        if n_out > 0:
+            print(f"Warning: {n_out} stations fall outside the mesh and are ignored.")
 
         num_data_tri = np.full(self.tri.shape[0], np.nan)
         Ve_centroids = np.full(self.tri.shape[0], np.nan)
@@ -317,29 +320,33 @@ class Mesh:
         grid.cell_data['Observed Velocity']  = np.column_stack((self.vel_centroids.Ve,self.vel_centroids.Vn))
         grid.cell_data['Velocity Uncertainty']  = np.column_stack((self.vel_centroids.Sige,self.vel_centroids.Sign))
         
-        grid.lines = np.hstack([[2, *edge] for edge in self.edges])
-
-        if results:
-        
-            if len(params.betas) > 1:
-                for beta in params.betas:
-
-                    grid.cell_data['Modeled Velocity']  = np.column_stack((results.ve[beta],results.vn[beta]))
-                    grid.cell_data['Modeled Strain']  = np.column_stack((results.Exx[beta],results.Exy[beta],results.Eyy[beta]))
-
-                    # save a separate file for each beta
-                    filename=f"{filename[:-4]}_beta_{beta}.vtk"
-
-                    grid.save(filename, binary = False)
-
-                else:
-                    grid.cell_data['Modeled Velocity']  = np.column_stack((results.ve[0],results.vn[0]))
-                    grid.cell_data['Modeled Strain']  = np.column_stack((results.Exx[0],results.Exy[0],results.Eyy[0]))
-
         if (not save_data) & (not results):
             print("Warning: you are saving a mesh with no attributes.")
 
-        grid.save(filename, binary = False)
+        if not results:
+            grid.save(filename, binary = False)
+            return
+
+        nbeta = len(params.betas)
+
+        def beta_mean(field, i):
+            # mean model for the i-th beta, before or after post_process
+            if isinstance(field, list):
+                # (ntri,) or (ntri, num) realizations
+                vals = np.asarray(field[i])
+                return vals if vals.ndim == 1 else vals.mean(axis=1)
+            if params.uncertainty:
+                # post_process interleaves realizations: row = r*nbeta + i
+                return field[i::nbeta].mean(axis=0)
+            return field[i]
+
+        for i, beta in enumerate(params.betas):
+            grid.cell_data['Modeled Velocity']  = np.column_stack((beta_mean(results.Ve, i), beta_mean(results.Vn, i)))
+            grid.cell_data['Modeled Strain']  = np.column_stack((beta_mean(results.Exx, i), beta_mean(results.Exy, i), beta_mean(results.Eyy, i)))
+
+            # save a separate file for each beta
+            out = f"{filename[:-4]}_beta_{beta}.vtk" if nbeta > 1 else filename
+            grid.save(out, binary = False)
 
 
 class inversion_results:
@@ -357,12 +364,6 @@ class inversion_results:
         self.dhats=[]
         self.chi2=[]
 
-        if params.uncertainty:
-            self.Cov_Ve = []
-            self.Cov_Vn = []
-            self.Cov_exx = []
-            self.Cov_eyy = []
-            self.Cov_exy = []
 
     def post_process(self):
         # overwrite the previous lists with new numpy arrays
@@ -388,7 +389,8 @@ class inversion_results:
             Exy_r = Exy_r.transpose(1, 2, 0).reshape(n, -1).T
             Eyy_r = Eyy_r.transpose(1, 2, 0).reshape(n, -1).T
 
-        self.max_shear = np.sqrt((Exx_r-Eyy_r)**2+Exy_r**2)
+        # Exy is the tensor shear strain, so max shear = sqrt(((Exx-Eyy)/2)^2 + Exy^2)
+        self.max_shear = np.sqrt(((Exx_r-Eyy_r)/2)**2+Exy_r**2)
         self.dilatation = Exx_r + Eyy_r
 
         
@@ -397,40 +399,6 @@ class inversion_results:
         self.Exx = Exx_r
         self.Exy = Exy_r
         self.Eyy = Eyy_r
-
-    # returns eigenvectors and values of computed 2D strain tensor
-    def compute_Eeig(self):
-        n = self.Exx.shape[0]
-        m = self.Exx.shape[1]
-        # Initialize arrays to store results
-        self.minVecs = np.zeros((2, n, m))
-        self.maxVecs = np.zeros((2, n, m))
-        self.minvals = np.zeros((n, m))
-        self.maxvals = np.zeros((n, m))
-
-        for j in range(m):
-            for k in range(n):
-
-                Exx = self.Exx[k,j]
-                Exy = self.Exy[k,j]
-                Eyy = self.Eyy[k,j]
-
-                E = np.array([(Exx, Exy),
-                              (Exy,Eyy)])
-                
-                [val, vec] = np.linalg.eig(E)[0:2]
-                
-                # Sort eigenvalues and eigenvectors
-                idx = np.argsort(val)
-                val = val[idx]
-                vec = vec[:, idx]
-                
-                # Store results
-                self.minVecs[:, k, j] = vec[:, 0]
-                self.maxVecs[:, k, j] = vec[:, 1]
-                self.minvals[k, j] = val[0]
-                self.maxvals[k, j] = val[1]
-
 
     def save(self,filename=False):
         import pickle
@@ -468,6 +436,8 @@ def Inversion(mesh):
         GEyy = Gpoint.GEyy
     
     G = np.concatenate([GVe[mesh.ind,:],GVn[mesh.ind,:]])
+    # data-weighted design matrix
+    Gw = G/sig[:, np.newaxis]
 
     numobs = mesh.nodes.shape[0]*2
     
@@ -483,12 +453,12 @@ def Inversion(mesh):
 
     for beta in params.betas:
 
-        GL = np.vstack((G/sig[:, np.newaxis], beta * L))
+        GL = np.vstack((Gw, beta * L))
         d0=np.concatenate((d/sig  ,np.zeros((L.shape[0], ))))
 
         if mesh.creeping:
             GL=np.vstack((GL, params.Wcreep * Lcreep))
-            d0=np.concatenate((d0,np.squeeze(params.Wcreep * mesh.PatchCreepRates)))
+            d0=np.concatenate((d0,np.ravel(params.Wcreep * mesh.PatchCreepRates)))
 
 
         print("Performing inversion")
@@ -505,7 +475,7 @@ def Inversion(mesh):
             Exxs = GExx @ mhat0
             Exys = GExy @ mhat0
             Eyys = GEyy @ mhat0
-            max_shear = np.sqrt((Exxs-Eyys)**2 + Exys**2)
+            max_shear = np.sqrt(((Exxs-Eyys)/2)**2 + Exys**2)
 
             ind_boundaries = (
                 (mesh.tri_centroids[:, 0] > params.minimize_xbound[0]) & 
@@ -538,37 +508,23 @@ def Inversion(mesh):
         
         # Propagate errors to strain rate
         if params.uncertainty:
+            # normal equations of the weighted system GL; each block's weight enters squared
+            Ginv = Gw.T @ Gw + beta**2 * L.T @ L
+            if mesh.creeping:
+                Ginv += params.Wcreep**2 * Lcreep.T @ Lcreep
             if params.twostep:
-                if mesh.creeping:
-                    Ginv = (G.T @ G + beta**2 * L.T @ L + params.Wcreep**2 * Lcreep.T @ Lcreep + params.gamma * L_iter.T @ L_iter)
-                else:
-                    Ginv = (G.T @ G + beta**2 * L.T @ L + params.gamma * L_iter.T @ L_iter)
-            else:
-                if mesh.creeping:
-                    Ginv = (G.T @ G + beta**2 * L.T @ L + params.Wcreep**2 * Lcreep.T @ Lcreep)
-                else:
-                    Ginv = (G.T @ G + beta**2 * L.T @ L)
+                Ginv += params.gamma**2 * L_iter.T @ L_iter
 
+            # body-force covariance Cov_bf = G# G#^T with G# = Ginv^-1 Gw^T (data covariance is
+            # excluded because Gw is weighted); G# z has covariance Cov_bf for z ~ N(0, I), so each
+            # column of dM is one whole body-force perturbation
             tic = time.time()
-            Gsharp = scipy.linalg.lstsq(Ginv,G.T,lapack_driver='gelsy')[0]
+            rng = np.random.default_rng()
+            R = scipy.linalg.cholesky(Ginv)            # Ginv = R^T R
+            Gsharp = scipy.linalg.cho_solve((R, False), Gw.T)
+            dM = Gsharp @ rng.standard_normal((Gw.shape[0], params.num))
             T = time.time() - tic
-            print(f"Completed uncertainty inversion in: {T:.1f} seconds")
-
-            # Error propagation for strain rates
-            Cov_bf = Gsharp @ Gsharp.T  # Note, data covariance is excluded because Gw is weighted
-            Cov_exx = GExx @ Cov_bf @ GExx.T
-            Cov_exy = GExy @ Cov_bf @ GExy.T
-            Cov_eyy = GEyy @ Cov_bf @ GEyy.T
-
-            # Error propagation for velocities
-            Cov_Ve = GVe @ Cov_bf @ GVe.T
-            Cov_Vn = GVn @ Cov_bf @ GVn.T
-
-            results.Cov_exx.append(Cov_exx)
-            results.Cov_eyy.append(Cov_eyy)
-            results.Cov_exy.append(Cov_exy)
-            results.Cov_Ve.append(Cov_Ve)
-            results.Cov_Vn.append(Cov_Vn)
+            print(f"Sampled {params.num} body-force realizations in: {T:.1f} seconds")
 
         # computed strain rates and velocities
         Exxs = GExx @ mhat
@@ -580,18 +536,14 @@ def Inversion(mesh):
 
         chi2=sum((d/sig - dhat/sig)**2)/(d.shape[0])
 
-        # for each results vector, generate a set of n (specified as params.num) noisey data points
-        # noise generated using covariance matrices computed above
+        # params.num realizations: each body-force perturbation mapped through every Green's
+        # function, so the fields of one realization are consistent with each other
         if params.uncertainty:
-            print("Generating uncertainty matrices. Warning: this is very slow.")
-            J = np.zeros(Cov_exx.shape[0])  
-            # Generate Exx realizations
-            rng = np.random.default_rng()
-            Exxs = (Exxs + rng.multivariate_normal(J, Cov_exx, params.num, method='eigh')).T
-            Exys = (Exys + rng.multivariate_normal(J, Cov_exy, params.num, method='eigh')).T
-            Eyys = (Eyys + rng.multivariate_normal(J, Cov_eyy, params.num, method='eigh')).T
-            Ves  = (Ves  + rng.multivariate_normal(J, Cov_Ve,  params.num, method='eigh')).T
-            Vns  = (Vns  + rng.multivariate_normal(J, Cov_Vn,  params.num, method='eigh')).T
+            Exxs = Exxs[:, None] + GExx @ dM
+            Exys = Exys[:, None] + GExy @ dM
+            Eyys = Eyys[:, None] + GEyy @ dM
+            Ves  = Ves[:, None]  + GVe @ dM
+            Vns  = Vns[:, None]  + GVn @ dM
 
         results.mhats.append(mhat)
         results.dhats.append(dhat)

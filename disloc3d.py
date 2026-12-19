@@ -5,10 +5,8 @@ nu = 0.25
 Gshear = 1.
 
 
-def dc3d_wrapper(m,slip,obs_pts):
+def dc3d_wrapper(m,slip,obs_pts,nu=nu,Gshear=Gshear):
 
-    global nu, Gshear 
-    
     L = m[0]
     W = m[1]
     D = m[2]
@@ -34,13 +32,13 @@ def dc3d_wrapper(m,slip,obs_pts):
     # error handling...
 
     if nu == 0.5: nu = 0.4999
-    if D < W * np.sin(dip) and np.array_equal(z, -np.abs(z)):
+    # dc3d evaluates the image terms with the same arguments as the direct terms,
+    # which is only correct at the free surface
+    if np.any(z != 0):
+        raise ValueError('dc3d only supports observation points at the surface (z = 0).')
+    if D < W * np.sin(dip):
         print('warning: physically impossible')
-    elif D >= W * np.sin(dip) and np.array_equal(z, -np.abs(z)):
-        pass
-    else:
-        print('warning: All z should be negative.')
-        
+
     disp, grad, stress = dc3d(L,W,D,dip,strike,slip,x,y,z,nu,Gshear)
     return disp.T, grad.T, stress.T
 
@@ -68,14 +66,22 @@ def dc3d(L,W,c,delta,strike,slip,x,y,z,nu,Gshear):
     d_ = eta * np.sin(delta) - q * np.cos(delta)
     c_ = d_ + np.ones((4,x.size)) * z
 
-    # For displacement
-    X11 = 1 / (R * (R + xi))
-    X32 = (2 * R + xi) / (R**3 * (R + xi)**2)
-    X53 = (8 * R**2 + 9 * R * xi + 3 * xi**2) / (R**5 * (R + xi)**3)
+    # Okada (1992) singular cases: where R + xi = 0 (or R + eta = 0), set the
+    # X (or Y) terms to zero and use ln(R + xi) = -ln(R - xi)
+    sing_xi = (R + xi) <= 1e-12 * R
+    sing_eta = (R + eta) <= 1e-12 * R
+    with np.errstate(divide='ignore', invalid='ignore'):
+        # For displacement
+        X11 = np.where(sing_xi, 0, 1 / (R * (R + xi)))
+        X32 = np.where(sing_xi, 0, (2 * R + xi) / (R**3 * (R + xi)**2))
+        X53 = np.where(sing_xi, 0, (8 * R**2 + 9 * R * xi + 3 * xi**2) / (R**5 * (R + xi)**3))
 
-    Y11 = 1 / (R * (R + eta))
-    Y32 = (2 * R + eta) / (R**3 * (R + eta)**2)
-    Y53 = (8 * R**2 + 9 * R * eta + 3 * eta**2) / (R**5 * (R + eta)**3)
+        Y11 = np.where(sing_eta, 0, 1 / (R * (R + eta)))
+        Y32 = np.where(sing_eta, 0, (2 * R + eta) / (R**3 * (R + eta)**2))
+        Y53 = np.where(sing_eta, 0, (8 * R**2 + 9 * R * eta + 3 * eta**2) / (R**5 * (R + eta)**3))
+
+        log_R_xi = np.where(sing_xi, -np.log(R - xi), np.log(R + xi))
+        log_R_eta = np.where(sing_eta, -np.log(R - eta), np.log(R + eta))
 
     h = q * np.cos(delta) - np.ones((4,x.size)) * z
     Z32 = np.sin(delta) / R**3 - h * Y32
@@ -92,11 +98,11 @@ def dc3d(L,W,c,delta,strike,slip,x,y,z,nu,Gshear):
     X = np.sqrt(xi**2 + q**2)
 
     if np.abs(np.cos(delta)) < 0.000001:
-        I3 = 1/2 * (eta / (R + d_) + y_ * q / ((R + d_)**2) - np.log(R + eta))
+        I3 = 1/2 * (eta / (R + d_) + y_ * q / ((R + d_)**2) - log_R_eta)
         I4 = 1/2 * (xi * y_ / ((R + d_)**2))
     else:
         I3 = 1/np.cos(delta) * y_ / (R + d_) - 1 / np.cos(delta)**2 * (
-                np.log(R + eta) - np.sin(delta) * np.log(R + d_))
+                log_R_eta - np.sin(delta) * np.log(R + d_))
         I4 = np.sin(delta) / np.cos(delta) * xi / (R + d_) + 2 / (np.cos(delta)**2) * np.arctan2(
                 eta * (X + q * np.cos(delta)) + X * (R + X) * np.sin(delta),
                 xi * (R + X) * np.cos(delta))
@@ -151,7 +157,7 @@ def dc3d(L,W,c,delta,strike,slip,x,y,z,nu,Gshear):
         #uA
         Su1A = theta/2 + alpha / 2 * xi * q * Y11
         Su2A = alpha / 2 * q / R
-        Su3A = (1 - alpha) / 2 * np.log(R + eta) - alpha / 2 * q**2 * Y11
+        Su3A = (1 - alpha) / 2 * log_R_eta - alpha / 2 * q**2 * Y11
         #uB
         Su1B = -xi * q * Y11 - theta - (1 - alpha) / alpha * I1 * np.sin(delta)
         Su2B = -q / R + (1 - alpha) / alpha * y_ / (R + d_) * np.sin(delta)
@@ -211,7 +217,7 @@ def dc3d(L,W,c,delta,strike,slip,x,y,z,nu,Gshear):
         # u1A_
         Su1A_ = theta / 2 + alpha / 2 * xi * q * Y11
         Su2A_ = alpha / 2 * q / R
-        Su3A_ = (1 - alpha) / 2 * np.log(R + eta) - alpha / 2 * q**2 * Y11
+        Su3A_ = (1 - alpha) / 2 * log_R_eta - alpha / 2 * q**2 * Y11
         # displacement gradient
         # jA_
         Sj1A_ = -(1 - alpha) / 2 * q * Y11 - alpha / 2 * xi**2 * q * Y32
@@ -271,7 +277,7 @@ def dc3d(L,W,c,delta,strike,slip,x,y,z,nu,Gshear):
         #uA
         Du1A = alpha / 2 * q / R
         Du2A = theta / 2 + alpha / 2 * eta * q * X11
-        Du3A = (1 - alpha) / 2 * np.log(R + xi) - alpha / 2 * q**2 * X11
+        Du3A = (1 - alpha) / 2 * log_R_xi - alpha / 2 * q**2 * X11
         #uB
         Du1B = -q / R + (1 - alpha) / alpha * I3 * np.sin(delta) * np.cos(delta)
         Du2B = -eta * q * X11 - theta - (1 - alpha) / alpha * xi / (R + d_) * np.sin(delta) * np.cos(delta)
@@ -328,7 +334,7 @@ def dc3d(L,W,c,delta,strike,slip,x,y,z,nu,Gshear):
         # u1A_
         Du1A_ = alpha / 2 * q / R
         Du2A_ = theta / 2 + alpha / 2 * eta * q * X11
-        Du3A_ = (1 - alpha) / 2 * np.log(R + xi) - alpha / 2 * q**2 * X11
+        Du3A_ = (1 - alpha) / 2 * log_R_xi - alpha / 2 * q**2 * X11
         # displacement gradient
         # jA_
         Dj1A_ = - alpha / 2 * xi * q / R**3
@@ -388,8 +394,8 @@ def dc3d(L,W,c,delta,strike,slip,x,y,z,nu,Gshear):
     if tensile != 0:
         # displacement
         # uA
-        Tu1A = -(1 - alpha) / 2 * np.log(R + eta) - alpha / 2 * q**2 * Y11
-        Tu2A = -(1 - alpha) / 2 * np.log(R + xi) - alpha / 2 * q**2 * X11
+        Tu1A = -(1 - alpha) / 2 * log_R_eta - alpha / 2 * q**2 * Y11
+        Tu2A = -(1 - alpha) / 2 * log_R_xi - alpha / 2 * q**2 * X11
         Tu3A = theta / 2 - alpha / 2 * q * (eta * X11 + xi * Y11)
         # uB
         Tu1B = q**2 * Y11 - (1 - alpha) / alpha * I3 * np.sin(delta)**2
@@ -451,8 +457,8 @@ def dc3d(L,W,c,delta,strike,slip,x,y,z,nu,Gshear):
                 (y_ - 2 * q * np.sin(delta)) * X32 + d_ * eta * q * X53) + alpha * xi * Q_
         # displacement
         # uA_
-        Tu1A_ = - (1 - alpha) / 2 * np.log(R + eta) - alpha / 2 * q**2 * Y11
-        Tu2A_ = - (1 - alpha) / 2 * np.log(R + xi) - alpha / 2 * q**2 * X11
+        Tu1A_ = - (1 - alpha) / 2 * log_R_eta - alpha / 2 * q**2 * Y11
+        Tu2A_ = - (1 - alpha) / 2 * log_R_xi - alpha / 2 * q**2 * X11
         Tu3A_ = theta / 2 - alpha / 2 * q * (eta * X11 + xi * Y11)
         # displacement gradient
         # jA_
